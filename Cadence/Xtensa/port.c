@@ -341,6 +341,14 @@ static void update_xt_tick_cycles( void )
     #else
     #error "No way to obtain processor clock frequency"
     #endif
+
+    // Recompute xMaxSuppressedTicks whenever xt_tick_cycles changes so it does
+    // not stay stale after DVFS transitions. Use INT32_MAX (not 0xFFFFFFFFU)
+    // because vPortSuppressTicksAndSleep() and xt_update_clock_frequency() test
+    // (ccompare - now <= INT32_MAX) to distinguish a future deadline from a
+    // recently-passed deadline; num_cycles = skip_tick * xt_tick_cycles must
+    // therefore never exceed INT32_MAX.
+    xMaxSuppressedTicks = INT32_MAX / xt_tick_cycles;
 }
 
 //-----------------------------------------------------------------------------
@@ -350,7 +358,6 @@ static void update_xt_tick_cycles( void )
 static void xt_tick_timer_init( void )
 {
     update_xt_tick_cycles();
-    xMaxSuppressedTicks = 0xFFFFFFFFU / xt_tick_cycles;
     xt_set_interrupt_handler( XT_TIMER_INTNUM, (xt_handler) xt_tick_handler, 0 );
     xt_set_ccompare( XT_TIMER_INDEX, xthal_get_ccount() + xt_tick_cycles );
     xt_tick_count = xTaskGetTickCount();
@@ -770,11 +777,17 @@ void vPortSuppressTicksAndSleep( TickType_t xExpectedIdleTime )
             // Otherwise update tick count for the passed ticks, but don't
             // change the deadline.
             // If we get here, we have not handled a timer interrupt, so
-            // ccompare is still in the future, or in the immediate past
-            // (crossed after entering the critical section above). In the
-            // latter case the pending interrupt will be cleared below.
+            // ccompare is still in the future, or it has passed: normally by
+            // a few cycles (crossed after entering the critical section
+            // above), or by more if the timer interrupt was held off. A
+            // passed deadline gives ccompare - now > INT32_MAX (the same test
+            // as in xt_update_clock_frequency()) and takes the else branch,
+            // which steps skip_tick and leaves the remaining tick(s) to the
+            // pending timer interrupt. The if branch would step past
+            // xNextTaskUnblockTime once the deadline is a tick or more behind.
 
-            if ( ccompare - now > xt_tick_cycles )
+            if ( ccompare - now > xt_tick_cycles &&
+                 ccompare - now <= INT32_MAX )
             {
                 uint32_t prev_tick = first_blocked_tick - xt_tick_cycles;
                 uint32_t actual_cycles = now - prev_tick;
@@ -866,10 +879,18 @@ static void update_tick_remainder( uint32_t now )
     old_tick_cycles = xt_tick_cycles;
     update_xt_tick_cycles();
 
+    // xt_update_clock_frequency() samples 'now' before its catch-up loop.
+    // The loop can leave ccompare a full tick past that 'now' (when 'now' is
+    // on a tick boundary), or more if CCOUNT crossed a boundary while the
+    // loop ran. Re-read the cycle count, and use '<=' below, so that the
+    // remainder of the current tick is rescaled in both cases. If the
+    // frequency did not change, the rescale leaves ccompare unchanged.
+    now = xt_get_ccount();
+
     // If tick deadline has not been reached yet correct number of remaining
     // cycles, otherwise timer interrupt must be pending, just service it.
 
-    if ( old_ccompare - now < old_tick_cycles )
+    if ( old_ccompare - now <= old_tick_cycles )
     {
         uint32_t new_ccompare = now +
             (uint32_t)((uint64_t)(old_ccompare - now) * xt_tick_cycles / old_tick_cycles);
