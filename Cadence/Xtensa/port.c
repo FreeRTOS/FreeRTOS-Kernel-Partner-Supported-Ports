@@ -886,8 +886,9 @@ void xt_update_clock_frequency( void )
 {
     uint32_t skip_tick;
     uint32_t now;
+    UBaseType_t interruptMask;
 
-    portENTER_CRITICAL();
+    interruptMask = taskENTER_CRITICAL_FROM_ISR();
 
     now = xt_get_ccount();
     skip_tick = xt_skip_tick;
@@ -932,14 +933,16 @@ void xt_update_clock_frequency( void )
     }
     update_tick_remainder( now );
 
-    portEXIT_CRITICAL();
+    taskEXIT_CRITICAL_FROM_ISR( interruptMask );
 }
 #else
 void xt_update_clock_frequency( void )
 {
-    portENTER_CRITICAL();
+    UBaseType_t interruptMask;
+
+    interruptMask = taskENTER_CRITICAL_FROM_ISR();
     update_tick_remainder( xt_get_ccount() );
-    portEXIT_CRITICAL();
+    taskEXIT_CRITICAL_FROM_ISR( interruptMask );
 }
 #endif
 #endif
